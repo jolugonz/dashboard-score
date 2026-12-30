@@ -1,0 +1,195 @@
+<!doctype html>
+<html lang="es">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>Asesores y score</title>
+<style>
+:root{color-scheme:light;--bg:#f7f8fa;--surface:#fff;--text:#202633;--muted:#606978;--line:#e0e4e9;--accent:#3458aa;--danger:#a13d32;--hover:#f1f3f6}
+@media(prefers-color-scheme:dark){:root{color-scheme:dark;--bg:#15171b;--surface:#1e2127;--text:#e6e8ec;--muted:#a6aeba;--line:#343942;--accent:#a6bfff;--danger:#ffaaa0;--hover:#292e36}}
+*{box-sizing:border-box}body{margin:0;background:var(--bg);color:var(--text);font:14px/1.45 system-ui,-apple-system,"Segoe UI",sans-serif}
+main{max-width:1200px;margin:auto;padding:clamp(14px,3vw,32px)}
+h1,h2,p{margin:0}h1{font-size:clamp(20px,2.2vw,26px);font-weight:650;letter-spacing:-.03em}h2{font-size:16px;margin:14px 0 8px}
+.muted,small{color:var(--muted);font-size:12px}.head,.actions,.pager{display:flex;align-items:center;gap:8px;flex-wrap:wrap}.head{justify-content:space-between;margin-bottom:10px}
+.panel{background:var(--surface);border:1px solid var(--line);border-radius:8px;padding:12px;margin:12px 0}
+.filters{display:grid;grid-template-columns:repeat(3,minmax(100px,1fr)) minmax(150px,2fr);gap:10px}
+label{display:grid;gap:4px;font-size:12px;color:var(--muted)}
+button,input,select{font:inherit;color:var(--text);background:var(--surface);border:1px solid var(--line);border-radius:5px}
+button,.file-button{cursor:pointer;padding:6px 10px;font-size:13px;min-height:32px}
+input,select{width:100%;min-width:0;padding:6px 8px;font-size:13px;min-height:34px}
+button:hover:not(:disabled),.file-button:hover,tbody tr:hover{background:var(--hover)}
+button:disabled{opacity:.45;cursor:default}:focus-visible{outline:2px solid var(--accent);outline-offset:2px}
+.file-button{display:inline-flex;align-items:center;border:1px solid var(--line);border-radius:5px;color:var(--accent);font-weight:600}
+#file{position:absolute;width:1px;height:1px;opacity:0}#file:focus-visible+.file-button{outline:2px solid var(--accent)}
+.status{margin-top:6px;font-size:12px;color:var(--muted);overflow-wrap:anywhere}.error,.low{color:var(--danger)}
+.scroll{overflow:auto;padding:0}table{border-collapse:collapse;width:100%;font-size:13px}th,td{text-align:left;padding:8px 10px;border-bottom:1px solid var(--line);vertical-align:middle}
+th{font-size:11px;color:var(--muted);font-weight:600;white-space:nowrap}tr:last-child td{border-bottom:0}
+.scroll table{min-width:620px}.pager{justify-content:flex-end;color:var(--muted);font-size:12px;margin:10px 0}
+.cards{display:grid;grid-template-columns:repeat(auto-fit,minmax(145px,1fr));gap:8px;margin:10px 0}.cards .panel{margin:0}.value{font-size:17px;font-weight:600}
+.summary{display:grid;grid-template-columns:repeat(auto-fit,minmax(115px,1fr));gap:8px;margin:0 0 14px}
+.summary-item{background:var(--surface);border:1px solid var(--line);border-radius:7px;padding:9px 11px}
+.summary-item strong{display:block;font-size:19px;font-weight:600;line-height:1.3}
+.summary-item span{font-size:12px;color:var(--muted)}
+.summary-item.critical strong{color:var(--danger)}
+progress{width:100%;height:6px;accent-color:var(--accent)}.detail-line{margin:8px 0}
+@media(max-width:700px){.filters{grid-template-columns:repeat(2,minmax(0,1fr))}input,select{font-size:16px;min-height:40px}button{min-height:36px}}
+@media(max-width:360px){.filters{grid-template-columns:1fr}}
+</style>
+</head>
+<body>
+<main>
+<header class="head"><h1>Asesores y score</h1>
+<div class="actions"><input id="file" type="file" accept=".xlsx"><label class="file-button" for="file">Seleccionar Excel</label></div></header>
+<p id="status" class="status" role="status">Selecciona Tablero_Rep.xlsx para cargar los datos.</p>
+<section id="view" aria-live="polite"></section>
+</main>
+<script>
+'use strict';
+const statusEl=document.getElementById('status'),view=document.getElementById('view');
+const esc=x=>String(x??'').replace(/[&<>"']/g,c=>({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]));
+const norm=x=>String(x??'').normalize('NFD').replace(/[\u0300-\u036f]/g,'').trim().replace(/\s+/g,' ').toLowerCase();
+const xml=s=>{const d=new DOMParser().parseFromString(s,'application/xml');if(d.getElementsByTagName('parsererror').length)throw Error('XML del libro inválido.');return d};
+const tags=(node,name)=>Array.from(node.getElementsByTagNameNS('*',name));
+// Read ZIP central directory and decompress XLSX entries locally.
+async function unzip(buffer){
+ const b=new Uint8Array(buffer),v=new DataView(buffer);let end=-1;
+ for(let i=b.length-22;i>=Math.max(0,b.length-65557);i--)if(v.getUint32(i,true)===0x06054b50){end=i;break}
+ if(end<0)throw Error('El archivo no es un XLSX válido.');
+ let p=v.getUint32(end+16,true),count=v.getUint16(end+10,true);const entries=new Map(),dec=new TextDecoder();
+ for(let n=0;n<count;n++){
+  if(v.getUint32(p,true)!==0x02014b50)throw Error('Directorio XLSX inválido.');
+  const method=v.getUint16(p+10,true),size=v.getUint32(p+20,true),nl=v.getUint16(p+28,true),ex=v.getUint16(p+30,true),co=v.getUint16(p+32,true),offset=v.getUint32(p+42,true);
+  entries.set(dec.decode(b.slice(p+46,p+46+nl)),{method,size,offset});p+=46+nl+ex+co;
+ }
+ return async name=>{
+  const e=entries.get(name);if(!e)throw Error('Falta un componente del libro: '+name);
+  const start=e.offset+30+v.getUint16(e.offset+26,true)+v.getUint16(e.offset+28,true),raw=b.slice(start,start+e.size);
+  if(e.method===0)return dec.decode(raw);
+  if(e.method!==8||typeof DecompressionStream==='undefined')throw Error('Usa una versión reciente de Edge o Chrome.');
+  const stream=new Blob([raw]).stream().pipeThrough(new DecompressionStream('deflate-raw'));
+  return await new Response(stream).text();
+ };
+}
+function rows(doc,strings,columns){
+ return tags(doc,'row').map(row=>{
+  const out={};
+  for(const c of tags(row,'c')){
+   const col=(c.getAttribute('r')||'').replace(/[0-9]/g,'');if(!columns.includes(col))continue;
+   const type=c.getAttribute('t'),val=tags(c,'v')[0]?.textContent??'';
+   out[col]=type==='s'?strings[+val]??'':type==='inlineStr'?tags(c,'t').map(t=>t.textContent).join(''):type==='e'?'':val;
+  }return out;
+ });
+}
+function resolveTarget(t){const a=[];for(const part of (t.startsWith('/')?t.slice(1):'xl/'+t).split('/')){if(part==='..')a.pop();else if(part!=='.'&&part)a.push(part)}return a.join('/')}
+function month(value,date1904){
+ if(/^\d+(\.\d+)?$/.test(value)){const d=new Date(Date.UTC(date1904?1904:1899,date1904?0:11,date1904?1:30)+Math.floor(+value)*86400000);return d.toISOString().slice(0,7)}
+ const m=String(value).match(/^(\d{4})-(\d{2})/);return m?m[1]+'-'+m[2]:'';
+}
+let D=null,F={m:0,p:'',c:'',q:'',pg:0},selected=null;
+async function readBook(file){
+ const read=await unzip(await file.arrayBuffer()),wb=xml(await read('xl/workbook.xml')),rels=xml(await read('xl/_rels/workbook.xml.rels'));
+ const relMap=new Map(tags(rels,'Relationship').map(r=>[r.getAttribute('Id'),resolveTarget(r.getAttribute('Target'))]));
+ const sheets=new Map(tags(wb,'sheet').map(s=>[s.getAttribute('name'),relMap.get(s.getAttribute('r:id')||s.getAttributeNS('http://schemas.openxmlformats.org/officeDocument/2006/relationships','id'))]));
+ const strings=[];
+ try{const ss=xml(await read('xl/sharedStrings.xml'));for(const si of tags(ss,'si'))strings.push(tags(si,'t').map(t=>t.textContent).join(''))}catch(e){if(!String(e.message).includes('Falta un componente'))throw e}
+ if(!sheets.get('Perfiles')||!sheets.get('Score_Asesores'))throw Error('Se requieren las hojas Perfiles y Score_Asesores.');
+ const scoreRows=rows(xml(await read(sheets.get('Score_Asesores'))),strings,['A','B','C','D','E']);
+ const risk=new Map();
+ for(const r of scoreRows.slice(1)){if(r.B&&r.D!==undefined&&r.D!==''&&r.E)risk.set(norm(r.B),{weight:+r.D,state:r.E})}
+ const dataRows=rows(xml(await read(sheets.get('Perfiles'))),strings,['A','B','C','D','V','W','X']);
+ const hdr=dataRows[0];if(norm(hdr.A)!=='mes'||norm(hdr.C)!=='rep'||norm(hdr.V)!=='afunilamento group'||norm(hdr.W)!=='proveedor')throw Error('Los encabezados de Perfiles no coinciden con el formato esperado.');
+ const date1904=['1','true'].includes(tags(wb,'workbookPr')[0]?.getAttribute('date1904'));
+ const records=[],months=new Set(),providers=new Set();let unknown=0;
+ for(const r of dataRows.slice(1)){
+  const m=month(r.A,date1904);if(!m||!r.C||!r.W)continue;
+  const category=r.V||'',rule=risk.get(norm(category));if(category&&!rule)unknown++;
+  records.push({m,id:r.B||r.C,name:r.C,leader:r.D||'Sin líder',provider:r.W,category,rule:rule||null});
+  months.add(m);providers.add(r.W);
+ }
+ if(!records.length)throw Error('No hay registros válidos en Perfiles.');
+ const ms=[...months].sort(),ps=[...providers].sort(),people=new Map();let conflicts=0;
+ for(const r of records){
+  const key=JSON.stringify([r.id,r.provider]);if(!people.has(key))people.set(key,{name:r.name,provider:r.provider,history:new Map()});
+  const person=people.get(key),prev=person.history.get(r.m);
+  if(prev){
+   if(prev.category!==r.category||prev.leader!==r.leader){
+    if(!prev.conflict)conflicts++;
+    person.history.set(r.m,{...prev,category:'Datos duplicados',rule:null,conflict:true});
+   }
+  }else person.history.set(r.m,r);
+ }
+ return {ms,ps,people,unknown,conflicts,count:records.length};
+}
+const categories=s=>s==null?'Sin datos':s<50?'Crítico':s<70?'En observación':s<85?'Controlado':'Estable';
+const names=['Estado actual','Permanencia neutra','Permanencia positiva','Reiteración de negativos','Reincidencia en el mismo afunilamiento','Tendencia del riesgo','Recuperación sostenida'];
+const maxima=[30,10,15,20,15,5,3];
+function calculate(person,month){
+ const cur=person.history.get(month);if(!cur)return null;
+ const h=[...person.history.values()].filter(r=>r.m<=month&&r.rule).sort((a,b)=>a.m.localeCompare(b.m));
+ if(!cur.rule)return {cur,h,score:null};
+ const run=fn=>{let best=0,n=0,prev='';for(const r of h){const k=norm(r.category);n=fn(r)?(prev===k?n+1:1):0;prev=k;best=Math.max(best,n)}return best};
+ const np=run(r=>norm(r.category)==='no perfilados (coaching)'),bn=run(r=>norm(r.category)==='bench'),ng=run(r=>norm(r.rule.state)==='negativo');
+ const counts=new Map();for(const r of h)counts.set(r.category,(counts.get(r.category)||0)+1);
+ const rep=Math.max(0,...h.filter(r=>norm(r.rule.state)==='negativo').map(r=>counts.get(r.category)).filter(n=>n>1));
+ const last=h.slice(-6),avg=a=>a.reduce((s,r)=>s+r.rule.weight,0)/a.length;
+ const td=last.length>3?avg(last.slice(0,-3))-avg(last.slice(-3)):0;
+ const ok=h.slice(-3).filter(r=>norm(r.rule.state)!=='negativo').length;
+ const parts=[['bench','no perfilados (coaching)'].includes(norm(cur.category))?30:0,10*Math.min(np/6,1),bn>1?15*Math.min(bn/6,1):0,20*(1-avg(last)/5),15*Math.max(0,1-rep/3),Math.max(0,Math.min(5,2.5+td/2)),ok];
+ return {cur,h,parts,ng,td,score:Math.round(parts.reduce((a,b)=>a+b,0)*10)/10};
+}
+const monthLabel=m=>m.slice(5)+'/'+m.slice(0,4);
+function options(values,current){return values.map(([v,t])=>'<option value="'+esc(v)+'" '+(String(v)===String(current)?'selected':'')+'>'+esc(t)+'</option>').join('')}
+function list(){
+ selected=null;
+ view.innerHTML='<p class="muted">Score provisional sobre 98 puntos. No incluye reincidencia tras recuperarse.</p>'+
+ '<div class="panel filters"><label>Mes<select data-k="m">'+options(D.ms.map((m,i)=>[i,monthLabel(m)]).reverse(),F.m)+'</select></label>'+
+ '<label>Proveedor<select data-k="p">'+options([['','Todos'],...D.ps.map(p=>[p,p])],F.p)+'</select></label>'+
+ '<label>Categoría<select data-k="c">'+options(['','Crítico','En observación','Controlado','Estable','Sin datos'].map(c=>[c,c||'Todas']),F.c)+'</select></label>'+
+ '<label>Buscar asesor<input id="q" type="search" placeholder="Nombre" value="'+esc(F.q)+'"></label></div><div id="results"></div>';
+ renderTable();
+}
+function renderTable(){
+ const rows=[];
+ for(const [key,p] of D.people){const r=calculate(p,D.ms[+F.m]);if(r&&(!F.p||p.provider===F.p)&&(!F.c||categories(r.score)===F.c)&&norm(p.name).includes(norm(F.q)))rows.push({key,p,r})}
+ rows.sort((a,b)=>a.p.name.localeCompare(b.p.name,'es'));
+ const pages=Math.max(1,Math.ceil(rows.length/50));F.pg=Math.min(F.pg,pages-1);
+ const labels=['Crítico','En observación','Controlado','Estable','Sin datos'];
+ const totals=Object.fromEntries(labels.map(c=>[c,0]));
+ for(const {r} of rows)totals[categories(r.score)]++;
+ const summary='<section class="summary" aria-label="Asesores por categoría">'+labels.map(c=>
+  '<div class="summary-item '+(c==='Crítico'?'critical':'')+'"><span>'+esc(c)+'</span><strong>'+totals[c]+'</strong></div>'
+ ).join('')+'</section>';
+ const body=rows.slice(F.pg*50,F.pg*50+50).map(({key,p,r})=>'<tr><td>'+esc(p.name)+'</td><td>'+esc(p.provider)+'</td><td>'+esc(r.cur.category||'—')+'</td><td>'+ (r.score??'—')+'</td><td class="'+(r.score!==null&&r.score<50?'low':'')+'">'+categories(r.score)+'</td><td><button data-person="'+esc(key)+'" aria-label="Ver detalle de '+esc(p.name)+'">Ver</button></td></tr>').join('');
+ document.getElementById('results').innerHTML=summary+'<p class="muted">'+rows.length+' asesores</p><div class="panel scroll"><table><thead><tr>'+['Asesor','Proveedor','Afunilamiento','Score','Categoría','Detalle'].map(t=>'<th scope="col">'+t+'</th>').join('')+'</tr></thead><tbody>'+body+'</tbody></table>'+(rows.length?'':'<p class="panel muted">No hay resultados para estos filtros.</p>')+'</div>'+
+ '<div class="pager"><button data-page="-1" '+(F.pg===0?'disabled':'')+'>Anterior</button> Página '+(F.pg+1)+' de '+pages+' <button data-page="1" '+(F.pg>=pages-1?'disabled':'')+'>Siguiente</button></div>';
+}
+function detail(key){
+ const p=D.people.get(key);if(!p)return;selected=key;const r=calculate(p,D.ms[+F.m]);if(!r)return;
+ const card=(a,b)=>'<div class="panel"><small>'+esc(a)+'</small><div class="value">'+esc(b)+'</div></div>';
+ view.innerHTML='<button data-back>Volver al listado</button><p class="muted">'+monthLabel(r.cur.m)+' · '+esc(p.provider)+'</p><h2>'+esc(p.name)+'</h2><p class="muted">Líder: '+esc(r.cur.leader)+'</p>'+
+ (r.score===null?'<div class="panel">Sin puntaje para este afunilamiento.</div>':
+ '<div class="cards">'+card('Score provisional',r.score)+card('Categoría',categories(r.score))+card('Peso de riesgo actual',r.cur.rule.weight+' de 5')+
+ card('Meses negativos',Math.round(r.h.filter(x=>norm(x.rule.state)==='negativo').length/r.h.length*100)+' %')+card('Permanencia negativa máxima',r.ng+' meses')+card('Tendencia del riesgo',r.td>.25?'Mejora':r.td<-.25?'Deterioro':'Estable')+'</div>'+
+ '<h2>Últimos 6 meses con dato</h2><div class="cards">'+r.h.slice(-6).map(x=>card(monthLabel(x.m),x.category)).join('')+'</div>'+
+ '<div class="panel"><h2>Cómo se arma el puntaje</h2>'+names.map((n,i)=>'<p class="detail-line">'+esc(n)+': <b>'+Math.round(r.parts[i]*10)/10+' / '+maxima[i]+'</b><br><progress max="'+maxima[i]+'" value="'+r.parts[i]+'"></progress></p>').join('')+'</div>'+
+ '<div class="panel"><h2>Historial de afunilamientos</h2><table>'+Object.entries(r.h.reduce((a,x)=>(a[x.category]=(a[x.category]||0)+1,a),{})).map(([a,b])=>'<tr><td>'+esc(a)+'</td><td>'+b+' meses</td></tr>').join('')+'</table></div>');
+ scrollTo(0,0);
+}
+document.getElementById('file').addEventListener('change',async e=>{
+ const file=e.target.files[0];if(!file)return;
+ statusEl.className='status';statusEl.textContent='Leyendo '+file.name+'…';
+ try{const next=await readBook(file);D=next;F={m:D.ms.length-1,p:'',c:'',q:'',pg:0};list();
+ statusEl.textContent=file.name+' · '+D.count+' registros'+(D.unknown?' · '+D.unknown+' categorías sin regla de score.':'')+(D.conflicts?' · '+D.conflicts+' meses con duplicados conflictivos sin puntaje.':'');
+ }catch(err){statusEl.className='status error';statusEl.textContent='No se pudo cargar: '+err.message+(D?' Se mantienen los datos anteriores.':'')}
+ finally{e.target.value=''}
+});
+view.addEventListener('change',e=>{if(e.target.dataset.k){F[e.target.dataset.k]=e.target.value;F.pg=0;renderTable()}});
+view.addEventListener('input',e=>{if(e.target.id==='q'){F.q=e.target.value;F.pg=0;renderTable()}});
+view.addEventListener('click',e=>{const b=e.target.closest('button');if(!b)return;
+ if(b.hasAttribute('data-person'))detail(b.dataset.person);
+ else if(b.hasAttribute('data-back'))list();
+ else if(b.hasAttribute('data-page')){F.pg+=+b.dataset.page;renderTable()}
+});
+</script>
+</body>
+</html>
